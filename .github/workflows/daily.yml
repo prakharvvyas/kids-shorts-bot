@@ -1,0 +1,44 @@
+name: Daily AI Kids Short
+
+on:
+  schedule:
+    # Runs once daily at 5:00 PM IST (GitHub uses UTC time)
+    - cron: "30 11 * * *"
+  workflow_dispatch: # Adds a manual "Run workflow" button so you can test anytime
+
+jobs:
+  make-and-upload:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download repo files
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Python (for free kids voice)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install FFmpeg, fonts, and edge-tts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+          pip install edge-tts
+
+      - name: Install YouTube library
+        run: npm install
+
+      - name: Generate and Upload Kids Short
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: node bot.js
