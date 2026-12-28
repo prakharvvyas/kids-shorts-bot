@@ -3,19 +3,16 @@ import path from "path";
 import { execFileSync } from "child_process";
 import { google } from "googleapis";
 
-const {
-  GEMINI_API_KEY,
-  CF_ACCOUNT_ID,
-  CF_API_TOKEN,
-  GOOGLE_CLIENT_ID,
-  GOOGLE_CLIENT_SECRET,
-  YOUTUBE_REFRESH_TOKEN,
-} = process.env;
+const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || "").trim();
+const CF_ACCOUNT_ID = (process.env.CF_ACCOUNT_ID || "").trim();
+const CF_API_TOKEN = (process.env.CF_API_TOKEN || "").trim();
+const GOOGLE_CLIENT_ID = (process.env.GOOGLE_CLIENT_ID || "").trim();
+const GOOGLE_CLIENT_SECRET = (process.env.GOOGLE_CLIENT_SECRET || "").trim();
+const YOUTUBE_REFRESH_TOKEN = (process.env.YOUTUBE_REFRESH_TOKEN || "").trim();
 
 const TMP_DIR = "tmp";
 const FINAL_VIDEO = path.join(TMP_DIR, "final_short.mp4");
 
-// Check that all 6 GitHub Secrets are present before running
 function checkEnv() {
   const required = {
     GEMINI_API_KEY,
@@ -33,7 +30,6 @@ function checkEnv() {
   }
 }
 
-// Rotating original characters and lessons so episodes stay fresh
 const CHARACTERS = [
   "Pip, a tiny blue baby elephant wearing a yellow scarf",
   "Milo, a fluffy orange baby fox with a green leaf hat",
@@ -87,7 +83,6 @@ Rules:
 - Keep the main character centered in every imagePrompt so vertical cropping looks clean.
 - Keep words simple for young children.`;
 
-  // Uses Gemini's x-goog-api-key header (works with AQ. and AIzaSy keys)
   const models = [
     process.env.GEMINI_MODEL,
     "gemini-3.5-flash-lite",
@@ -96,11 +91,11 @@ Rules:
 
   let lastError = "";
   for (const model of models) {
-      const url =
-    "https" +
-    "://api.cloudflare.com/client/v4/accounts/" +
-    CF_ACCOUNT_ID.trim() +
-    "/ai/run/@cf/black-forest-labs/flux-1-schnell";
+    const url =
+      "https" +
+      "://generativelanguage.googleapis.com/v1beta/models/" +
+      model +
+      ":generateContent";
 
     const res = await fetch(url, {
       method: "POST",
@@ -148,7 +143,11 @@ Rules:
 
 // 2. Generate one 3D cartoon image with Cloudflare Workers AI (flux-1-schnell)
 async function generateImage(imagePrompt, idx) {
-  const url = `[https://api.cloudflare.com/client/v4/accounts/$](https://api.cloudflare.com/client/v4/accounts/$){CF_ACCOUNT_ID}/ai/run/@cf/black-forest-labs/flux-1-schnell`;
+  const url =
+    "https" +
+    "://[api.cloudflare.com/client/v4/accounts/](https://api.cloudflare.com/client/v4/accounts/)" +
+    CF_ACCOUNT_ID +
+    "/ai/run/@cf/black-forest-labs/flux-1-schnell";
 
   const res = await fetch(url, {
     method: "POST",
@@ -222,7 +221,6 @@ function renderSceneClip(imgPath, audioPath, subsPath, idx) {
   const duration = Math.max(2, Number(rawDuration) + 0.35);
   const frames = Math.ceil(duration * 30);
 
-  // Upscale before zoompan so zooming looks smooth instead of shaky
   const hasSubs = fs.existsSync(subsPath) && fs.statSync(subsPath).size > 0;
   const filterParts = [
     "scale=2160:3840:force_original_aspect_ratio=increase",
@@ -320,11 +318,10 @@ async function uploadToYouTube(story) {
         title: safeTitle,
         description: safeDescription,
         tags: Array.isArray(story.tags) ? story.tags.slice(0, 10) : ["kids", "shorts"],
-        categoryId: "1", // 1 = Film & Animation
+        categoryId: "1",
         defaultLanguage: "en",
       },
       status: {
-        // Leave as "private" for your first 2-3 tests, then change to "public"
         privacyStatus: "private",
         selfDeclaredMadeForKids: true,
         containsSyntheticMedia: false,
@@ -335,7 +332,7 @@ async function uploadToYouTube(story) {
     },
   });
 
-  return `[https://youtube.com/shorts/$](https://youtube.com/shorts/$){res.data.id}`;
+  return "https" + "://[youtube.com/shorts/](https://youtube.com/shorts/)" + res.data.id;
 }
 
 async function main() {
