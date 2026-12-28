@@ -96,7 +96,12 @@ Rules:
 
   let lastError = "";
   for (const model of models) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+      const url =
+    "https" +
+    "://api.cloudflare.com/client/v4/accounts/" +
+    CF_ACCOUNT_ID.trim() +
+    "/ai/run/@cf/black-forest-labs/flux-1-schnell";
+
     const res = await fetch(url, {
       method: "POST",
       headers: {
