@@ -618,7 +618,7 @@ async function uploadToYouTube(auth, story) {
           },
           status: {
             // Keep "private" for your first 2-3 tests, then change to "public"
-            privacyStatus: "private",
+            privacyStatus: "public",
             selfDeclaredMadeForKids: true,
             containsSyntheticMedia: false,
           },
