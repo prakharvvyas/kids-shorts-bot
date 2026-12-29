@@ -3,9 +3,11 @@ import path from "path";
 import { execFileSync } from "child_process";
 import { google } from "googleapis";
 
-// Strip accidental spaces, newlines, or surrounding quotes from GitHub Secrets
+// Strip spaces, newlines, zero-width phone copy-paste chars, and quotes
 function cleanSecret(name) {
-  return (process.env[name] || "").trim().replace(/^["']|["']$/g, "");
+  return (process.env[name] || "")
+    .replace(/[\s\u200B-\u200D\uFEFF]+/g, "")
+    .replace(/^["']|["']$/g, "");
 }
 
 const GEMINI_API_KEY = cleanSecret("GEMINI_API_KEY");
@@ -15,43 +17,122 @@ const GOOGLE_CLIENT_ID = cleanSecret("GOOGLE_CLIENT_ID");
 const GOOGLE_CLIENT_SECRET = cleanSecret("GOOGLE_CLIENT_SECRET");
 const YOUTUBE_REFRESH_TOKEN = cleanSecret("YOUTUBE_REFRESH_TOKEN");
 
-// Built from arrays so browsers/editors can NEVER auto-link them into broken URLs
+// Built from arrays so phones/browsers can NEVER turn them into broken links
 const HTTPS = ["https", "://"].join("");
 const GEMINI_HOST = ["generativelanguage", "googleapis", "com"].join(".");
 const CF_HOST = ["api", "cloudflare", "com"].join(".");
 const YT_HOST = ["youtube", "com"].join(".");
+const TRENDS_HOST = ["trends", "google", "com"].join(".");
+const SUGGEST_HOST = ["suggestqueries", "google", "com"].join(".");
 const GOOGLE_CLIENT_SUFFIX = ["", "apps", "googleusercontent", "com"].join(".");
 
 const TMP_DIR = "tmp";
 const FINAL_VIDEO = path.join(TMP_DIR, "final_short.mp4");
+const UPLOADED_FLAG = path.join(TMP_DIR, "uploaded.ok");
+const HISTORY_FILE = "history.json";
 
-const CHARACTERS = [
-  "Pip, a tiny blue baby elephant wearing a yellow scarf",
-  "Milo, a fluffy orange baby fox with a green leaf hat",
-  "Lulu, a chubby white baby panda wearing red overalls",
-  "Bobo, a cheerful mint-green baby turtle with a polka-dot shell",
-  "Zuzu, a tiny golden puppy with floppy ears and a blue bandana",
-];
-
-const LESSONS = [
-  "sharing snacks with a friend",
-  "telling the truth even when nervous",
-  "saying thank you and please",
-  "waiting patiently for your turn",
-  "helping a smaller friend who dropped something",
-  "trying again after making a mistake",
-  "cleaning up toys before bedtime",
-  "being kind to someone who feels left out",
-  "listening carefully before rushing in",
-  "brushing teeth and smiling bright",
+// 3 distinct daily slot styles so lunch, evening, and night Shorts feel completely different
+const DAILY_SLOTS = [
+  {
+    id: "lunch_comedy",
+    label: "Lunchtime Talking 3D Objects/Fruits Comedy",
+    formatDirective:
+      "Talking 3D fruits, veggies, snacks, or cute everyday objects in a fast, hilarious mini-story tied to today's India trend or season.",
+    ytSeeds: ["talking fruits cartoon ", "funny kids cartoon shorts ", "3d fruit story hindi "],
+  },
+  {
+    id: "evening_surprise",
+    label: "Evening Surprise Reveal / Kids Challenge",
+    formatDirective:
+      "High-retention mystery reveal, glowing surprise egg/magic box, or playful color/count/guess-what twist tied to today's trending theme.",
+    ytSeeds: ["surprise egg kids shorts ", "trending kids shorts ", "kids learning cartoon shorts "],
+  },
+  {
+    id: "night_kahani",
+    label: "Prime-Time 3D Animal Moral Kahani",
+    formatDirective:
+      "Heartwarming, clever 3D baby animal or jungle friendship story with a feel-good twist and gentle lesson tied to today's season or trend.",
+    ytSeeds: ["hindi cartoon shorts ", "moral story hindi shorts ", "3d animal story kids "],
+  },
 ];
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function pickRandom(list) {
-  return list[Math.floor(Math.random() * list.length)];
+// Unicode-safe slice so emojis are NEVER split in half
+function safeSlice(str, maxChars) {
+  return Array.from(String(str || "")).slice(0, maxChars).join("");
+}
+
+function getIndiaClock() {
+  const now = new Date();
+  const dateDisplay = new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  }).format(now);
+
+  const dateKey = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+
+  const hourRaw = Number(
+    new Intl.DateTimeFormat("en-US", {
+      timeZone: "Asia/Kolkata",
+      hour: "numeric",
+      hourCycle: "h23",
+    }).format(now)
+  );
+
+  return {
+    dateDisplay,
+    dateKey,
+    hour: Number.isFinite(hourRaw) ? hourRaw % 24 : 12,
+  };
+}
+
+function loadHistory() {
+  try {
+    if (!fs.existsSync(HISTORY_FILE)) return [];
+    const parsed = JSON.parse(fs.readFileSync(HISTORY_FILE, "utf8"));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (err) {
+    console.warn(`Could not read ${HISTORY_FILE}, starting fresh: ${err.message}`);
+    return [];
+  }
+}
+
+function saveHistoryEntry(history, entry) {
+  try {
+    const updated = [...history, entry].slice(-40);
+    fs.writeFileSync(HISTORY_FILE, JSON.stringify(updated, null, 2) + "\n", "utf8");
+  } catch (err) {
+    console.warn(`History save skipped (video already uploaded): ${err.message}`);
+  }
+}
+
+function chooseSlot(clock, history) {
+  let slotIdx = 0; // < 3 PM IST
+  if (clock.hour >= 15 && clock.hour < 19) slotIdx = 1; // 3 PM – 7 PM IST
+  else if (clock.hour >= 19) slotIdx = 2; // 7 PM+ IST
+
+  const usedToday = new Set(
+    history.filter((h) => h && h.date === clock.dateKey).map((h) => h.slot)
+  );
+
+  if (usedToday.has(DAILY_SLOTS[slotIdx].id)) {
+    const unused = DAILY_SLOTS.find((s) => !usedToday.has(s.id));
+    if (unused) return unused;
+    return DAILY_SLOTS[history.length % DAILY_SLOTS.length];
+  }
+
+  return DAILY_SLOTS[slotIdx];
 }
 
 function runCmd(cmd, args) {
@@ -77,7 +158,7 @@ async function fetchWithRetry(url, options, label, maxAttempts = 3, timeoutMs = 
       const res = await fetch(url, { ...options, signal: controller.signal });
       clearTimeout(timer);
 
-      if (res.status === 429 || res.status >= 500) {
+      if (res.status === 408 || res.status === 429 || res.status >= 500) {
         const body = await res.text();
         lastErr = new Error(`${label} HTTP ${res.status}: ${body.slice(0, 300)}`);
         if (attempt < maxAttempts) {
@@ -102,7 +183,7 @@ async function fetchWithRetry(url, options, label, maxAttempts = 3, timeoutMs = 
   throw lastErr;
 }
 
-// 0. Pre-flight check: verify all 6 secrets & YouTube login BEFORE doing heavy work
+// 0. Pre-flight check: verify all 6 secrets & YouTube OAuth BEFORE heavy work
 async function preflightCheck() {
   const required = {
     GEMINI_API_KEY,
@@ -121,23 +202,20 @@ async function preflightCheck() {
 
   if (!/^[a-f0-9]{32}$/i.test(CF_ACCOUNT_ID)) {
     throw new Error(
-      "CF_ACCOUNT_ID format looks wrong (must be a 32-character hex Account ID from Cloudflare Workers AI page)."
+      "CF_ACCOUNT_ID must be a 32-character hex Account ID from Cloudflare Workers AI."
     );
   }
 
   if (!GOOGLE_CLIENT_ID.endsWith(GOOGLE_CLIENT_SUFFIX)) {
-    throw new Error(
-      `GOOGLE_CLIENT_ID format looks wrong (must end with ${GOOGLE_CLIENT_SUFFIX}).`
-    );
+    throw new Error(`GOOGLE_CLIENT_ID must end with ${GOOGLE_CLIENT_SUFFIX}.`);
   }
 
   if (YOUTUBE_REFRESH_TOKEN.startsWith("ya29.")) {
     throw new Error(
-      "YOUTUBE_REFRESH_TOKEN starts with 'ya29.' — you pasted the temporary access_token instead of refresh_token (which starts with '1//')."
+      "YOUTUBE_REFRESH_TOKEN starts with 'ya29.' — paste refresh_token ('1//...') instead."
     );
   }
 
-  // Test YouTube OAuth token refresh right away so bad credentials fail in 2 seconds
   const auth = new google.auth.OAuth2(GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET);
   auth.setCredentials({ refresh_token: YOUTUBE_REFRESH_TOKEN });
   try {
@@ -148,16 +226,143 @@ async function preflightCheck() {
   } catch (err) {
     const msg = err?.response?.data?.error_description || err?.response?.data?.error || err.message;
     throw new Error(
-      `YouTube OAuth login failed (${msg}). Fix: make sure GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and YOUTUBE_REFRESH_TOKEN are from the SAME OAuth client, and your app is published (or re-authorize if Testing token expired after 7 days).`
+      `YouTube OAuth login failed (${msg}). Verify your 3 Google secrets match the same client and your app is published.`
     );
   }
 
   return auth;
 }
 
-// Parse JSON even if the model wraps it in markdown fences or extra text
+function decodeXmlEntities(str) {
+  return String(str || "")
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+async function fetchGoogleTrendsIndia() {
+  try {
+    const url = `${HTTPS}${TRENDS_HOST}/trending/rss?geo=IN`;
+    const res = await fetchWithRetry(
+      url,
+      { headers: { "User-Agent": "Mozilla/5.0" } },
+      "GoogleTrends(IN)",
+      2,
+      15000
+    );
+    if (!res.ok) return [];
+    const xml = await res.text();
+    const items = xml.match(/<item>[\s\S]*?<\/item>/g) || [];
+    const topics = [];
+    for (const item of items.slice(0, 20)) {
+      const m = item.match(/<title>([\s\S]*?)<\/title>/i);
+      if (m && m[1]) {
+        const clean = decodeXmlEntities(m[1]);
+        if (clean) topics.push(clean);
+      }
+    }
+    return topics;
+  } catch (err) {
+    console.warn(`Google Trends RSS skipped: ${err.message}`);
+    return [];
+  }
+}
+
+async function fetchYouTubeIndiaKidsSuggest(slotSeeds) {
+  const results = new Set();
+  for (const seed of slotSeeds) {
+    try {
+      const url = `${HTTPS}${SUGGEST_HOST}/complete/search?client=firefox&ds=yt&gl=in&hl=hi&q=${encodeURIComponent(
+        seed
+      )}`;
+      const res = await fetchWithRetry(
+        url,
+        { headers: { "User-Agent": "Mozilla/5.0" } },
+        "YouTubeSuggest(IN)",
+        2,
+        12000
+      );
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (Array.isArray(data?.[1])) {
+        for (const item of data[1].slice(0, 6)) {
+          if (typeof item === "string" && item.trim()) results.add(item.trim());
+        }
+      }
+    } catch (err) {
+      console.warn(`YouTube Suggest skipped for "${seed.trim()}": ${err.message}`);
+    }
+  }
+  return Array.from(results);
+}
+
+async function fetchLiveWebTrendBrief(todayDisplay, slotLabel) {
+  const searchModels = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash"];
+  const researchPrompt = `Today is ${todayDisplay} in India.
+Search the web and give 4 short bullet points about:
+1. Trending kids YouTube Shorts concepts in India right now that fit "${slotLabel}".
+2. Any current or upcoming kid-friendly Indian festival, holiday, season, or wholesome viral buzz this week.
+Keep it strictly under 120 words, plain text, kid-safe only.`;
+
+  for (const model of searchModels) {
+    try {
+      const url = `${HTTPS}${GEMINI_HOST}/v1beta/models/${model}:generateContent`;
+      const res = await fetchWithRetry(
+        url,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": GEMINI_API_KEY,
+          },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: researchPrompt }] }],
+            tools: [{ google_search: {} }],
+            generationConfig: { temperature: 0.5 },
+          }),
+        },
+        `GeminiSearch(${model})`,
+        1,
+        25000
+      );
+
+      if (!res.ok) continue;
+      const data = await res.json();
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const text = parts
+        .map((p) => p.text || "")
+        .join("\n")
+        .trim();
+      if (text.length > 30) return text.slice(0, 900);
+    } catch {
+      // Fall back silently to RSS + YouTube Suggest
+    }
+  }
+  return "";
+}
+
+async function gatherLiveIndiaTrends(clock, slot) {
+  const [googleTrends, ytSuggestions, webBrief] = await Promise.all([
+    fetchGoogleTrendsIndia(),
+    fetchYouTubeIndiaKidsSuggest(slot.ytSeeds),
+    fetchLiveWebTrendBrief(clock.dateDisplay, slot.label),
+  ]);
+
+  console.log(`Slot: ${slot.label} (${clock.dateDisplay})`);
+  console.log(` - Google Trends India items: ${googleTrends.length}`);
+  console.log(` - YouTube India kids searches: ${ytSuggestions.length}`);
+  console.log(` - Live web trend brief: ${webBrief ? "OK" : "Skipped (using RSS + YT Suggest)"}`);
+
+  return { todayDisplay: clock.dateDisplay, googleTrends, ytSuggestions, webBrief };
+}
+
 function extractJsonObject(rawText) {
-  const cleaned = rawText
+  const cleaned = String(rawText || "")
     .replace(/^```json\s*/i, "")
     .replace(/^```\s*/i, "")
     .replace(/\s*```$/i, "")
@@ -174,38 +379,74 @@ function extractJsonObject(rawText) {
   }
 }
 
-// 1. Write a 5-scene kids moral story with Gemini
-async function generateStory() {
-  const character = pickRandom(CHARACTERS);
-  const lesson = pickRandom(LESSONS);
+// 1. Write a unique trend-matched Short that never repeats recent history
+async function generateTrendingStory(trendData, slot, history) {
+  const recent = history.slice(-25);
+  const avoidBlock =
+    recent.length > 0
+      ? recent
+          .map(
+            (h) =>
+              `- [${h.date}] Title: "${h.title}" | Character: "${h.characterName \vert{}\vert{} "N/A"}" \vert{} Trend: "${h.trendUsed || "N/A"}"`
+          )
+          .join("\n")
+      : "None yet (this is the first upload).";
 
-  const prompt = `Write an original, cheerful 30-second 3D animated kids moral story for YouTube Shorts.
-Main character (keep exact appearance in every scene): ${character}.
-Moral/theme: ${lesson}.
+  const trendContext = [
+    `Today's Date in India: ${trendData.todayDisplay}`,
+    `REQUIRED SLOT STYLE FOR THIS UPLOAD: ${slot.label} —${slot.formatDirective}`,
+    trendData.webBrief ? `Live Web Research on India Kids Trends:\n${trendData.webBrief}` : "",
+    trendData.ytSuggestions.length > 0
+      ? `Live YouTube India Kids Searches right now:\n- ${trendData.ytSuggestions.join("\n- ")}`
+      : "",
+    trendData.googleTrends.length > 0
+      ? `Live Google Trends India headlines today (STRICTLY IGNORE politics, crime, death, finance, or adult news — ONLY borrow kid-safe festivals, seasons, sports joy, food, animals, or wholesome events):\n- ${trendData.googleTrends.join(", ")}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 
-Return ONLY valid JSON matching this exact format (no markdown, no extra text):
+  const prompt = `You are a viral Indian YouTube Shorts kids creative director.
+We publish 3 DIFFERENT Shorts every day, so this video MUST feel completely fresh compared to our recent uploads while matching the required slot style and live India trends.
+
+=== LIVE INDIA TREND DATA ===
+${trendContext}
+=============================
+
+=== ALREADY UPLOADED RECENTLY (DO NOT REPEAT THESE CHARACTERS, PLOTS, OR ANGLES) ===
+${avoidBlock}
+===================================================================================
+
+Return ONLY valid JSON matching this exact structure (no markdown, no extra text):
 {
-  "title": "Catchy kid-friendly title under 65 characters #Shorts",
-  "description": "2 short kid-friendly sentences plus 4 safe hashtags like #KidsStories #Shorts #MoralStory #Animation",
-  "tags": ["kids", "shorts", "moral story", "3d animation", "kids stories"],
+  "trendUsed": "1 short line naming the live trend or seasonal hook adapted",
+  "characterName": "Short name + species/object of your brand-new main character (e.g. Golu Strawberry, Tinku Penguin)",
+  "language": "hi",
+  "title": "Curiosity-driven catchy title under 65 characters + 1 emoji + #shorts",
+  "description": "2 cheerful lines about the Short + 6 trending Indian kids hashtags like #shorts #hindicartoon #kidsstory #trending #viral #animation",
+  "tags": ["kids shorts", "hindi cartoon", "trending shorts", "3d animation", "indian kids"],
   "scenes": [
     {
-      "narration": "One simple cheerful sentence (8 to 14 words, plain English, no emojis).",
-      "imagePrompt": "Cute 3D clay-shaded animated kids movie style, bright pastel lighting, centered subject, vertical framing, ${character}, [describe exact simple action and colorful background], no text, no watermark"
+      "narration": "Short energetic spoken sentence (7 to 13 words, NO emojis). If language is 'hi', write natural everyday Hindi in Devanagari script. If language is 'en', write simple playful English.",
+      "caption": "Punchy short caption (4 to 8 words, ASCII English/Hinglish letters ONLY, NO emojis).",
+      "imagePrompt": "Vibrant ultra-cute 3D animated kids movie render, glossy lighting, bright saturated colors, centered subject, vertical 9:16 composition, [EXACT LOCKED ORIGINAL CHARACTER APPEARANCE repeated identically in every scene], [exciting scene action + expressive big eyes + colorful background], no text, no watermark"
     }
   ]
 }
 
-Rules:
-- Exactly 5 scenes.
-- Do not mention copyrighted names like Disney, Pixar, Cocomelon, or Marvel.
-- Keep the main character centered in every imagePrompt so vertical cropping looks clean.
-- Keep words simple for young children.`;
+CRITICAL RULES FOR MAXIMUM REACH & SAFETY:
+1. ZERO REPETITION: Do NOT reuse any character, fruit/animal species, plot twist, or title pattern from the ALREADY UPLOADED list above.
+2. Follow the REQUIRED SLOT STYLE (${slot.label}) so morning, evening, and night Shorts feel distinct.
+3. Language: Pick "hi" (spoken Hindi + Hinglish captions) ~80% of the time for maximum Indian reach, or "en" when an English kids trend clearly fits better.
+4. Instant 1-second hook: NEVER start with "Ek samay ki baat hai" or "Once upon a time". Start Scene 1 with immediate surprise, action, or curiosity.
+5. Exactly 6 scenes: Scene 1 = instant hook, Scenes 2-4 = fun twist & build-up, Scene 5 = big colorful reveal/climax, Scene 6 = joyful ending.
+6. 100% original & Made-for-Kids safe: No copyrighted characters (Disney, Pixar, Chhota Bheem, Motu Patlu, Peppa, Cocomelon, Marvel), no violent/scary words, zero sadness or distress.`;
 
   const models = [
     process.env.GEMINI_MODEL,
     "gemini-3.5-flash-lite",
     "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
     "gemini-2.0-flash",
   ].filter(Boolean);
 
@@ -228,21 +469,12 @@ Rules:
               contents: [{ parts: [{ text: prompt }] }],
               generationConfig: {
                 responseMimeType: "application/json",
-                temperature: 0.9,
+                temperature: 0.95,
               },
             }),
           },
-          `Gemini(${model})`
-        );
-      } catch (err) {
-        lastError = err.message;
-        break;
-      }
-
-      const text = await res.text();
-      if (!res.ok) {
-        lastError = `[${model}] HTTP ${res.status}: ${text.slice(0, 300)}`;
-        console.warn(`Gemini model ${model} returned HTTP ${res.status}, trying next model...`);
+          `GeminiStory(${model})` ); } catch (err) { lastError = err.message; break; }  const text = await res.text(); if (!res.ok) { lastError = `[${model}] HTTP ${res.status}:${text.slice(0, 300)}`;
+        console.warn(`Gemini model ${model} returned HTTP${res.status}, trying next model...`);
         break;
       }
 
@@ -252,6 +484,13 @@ Rules:
         if (!raw) throw new Error("Empty candidate text.");
 
         const story = extractJsonObject(raw);
+        story.language = story.language === "en" ? "en" : "hi";
+        story.title = typeof story.title === "string" ? story.title : "";
+        story.description = typeof story.description === "string" ? story.description : "";
+        story.trendUsed = typeof story.trendUsed === "string" ? story.trendUsed : slot.label;
+        story.characterName =
+          typeof story.characterName === "string" ? story.characterName : "Original 3D Character";
+
         const validScenes = Array.isArray(story.scenes)
           ? story.scenes.filter(
               (s) =>
@@ -263,16 +502,28 @@ Rules:
             )
           : [];
 
-        if (validScenes.length < 3) {
-          throw new Error("Fewer than 3 valid scenes returned.");
+        if (validScenes.length < 4) {
+          throw new Error("Fewer than 4 valid scenes returned.");
         }
 
         story.scenes = validScenes.slice(0, 6);
-        console.log(`Story created with ${model}: "${story.title}" (${story.scenes.length} scenes)`);
+        story.tags = [
+          ...(Array.isArray(story.tags) ? story.tags : []),
+          "shorts",
+          "ytshorts",
+          "trending",
+          story.language === "hi" ? "hindi cartoon" : "kids cartoon",
+          "indian kids",
+        ];
+
+        console.log(`Trend selected: ${story.trendUsed}`); console.log(`Character: ${story.characterName}`);
+        console.log(
+          `Story created [${story.language.toUpperCase()}] with${model}: "${story.title}" (${story.scenes.length} scenes)`
+        );
         return story;
       } catch (parseErr) {
-        lastError = `[${model}] JSON validation failed: ${parseErr.message}`;
-        console.warn(`${lastError} (attempt ${tryNum}/2)`);
+        lastError = `[${model}] JSON validation failed:${parseErr.message}`;
+        console.warn(`${lastError} (attempt${tryNum}/2)`);
       }
     }
   }
@@ -280,406 +531,128 @@ Rules:
   throw new Error(`All Gemini models failed. Last error: ${lastError}`);
 }
 
-// 2. Generate one 3D cartoon image with Cloudflare Workers AI (flux-1-schnell)
-async function generateImage(imagePrompt, idx) {
-  const url = `${HTTPS}${CF_HOST}/client/v4/accounts/${encodeURIComponent(
-    CF_ACCOUNT_ID
-  )}/ai/run/@cf/black-forest-labs/flux-1-schnell`;
-
-  // Cloudflare flux-1-schnell enforces prompt <= 2048 chars and steps <= 8
-  const safePrompt = imagePrompt.replace(/\s+/g, " ").trim().slice(0, 1800);
-
-  async function requestImage(token) {
-    return fetchWithRetry(
-      url,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          prompt: safePrompt,
-          steps: 4,
-        }),
-      },
-      `Cloudflare(scene ${idx + 1})`
-    );
+function verifyImageFile(filePath) {
+  if (!fs.existsSync(filePath) || fs.statSync(filePath).size < 1024) {
+    throw new Error("Generated image file is empty or too small.");
   }
-
-  let res = await requestImage(CF_API_TOKEN);
-
-  // Auto-fix accidental phone auto-capitalization ("Cfut_..." -> "cfut_...")
-  if (res.status === 401 && CF_API_TOKEN.startsWith("Cfut_")) {
-    console.warn("CF_API_TOKEN started with capital 'Cfut_' — retrying with lowercase 'cfut_'...");
-    res = await requestImage("cfut_" + CF_API_TOKEN.slice(5));
+  const dims = runCmd("ffprobe", [
+    "-v", "error",
+    "-select_streams", "v:0",
+    "-show_entries", "stream=width,height",
+    "-of", "csv=s=x:p=0",
+    filePath,
+  ]).trim();
+  const [w, h] = dims.split("x").map(Number);
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w < 100 || h < 100) {
+    throw new Error(`Invalid image dimensions: ${dims}`);
   }
-
-  if (!res.ok) {
-    const errBody = await res.text();
-    throw new Error(
-      `Cloudflare image ${idx + 1} failed (HTTP ${res.status}): ${errBody.slice(0, 350)}`
-    );
-  }
-
-  const contentType = (res.headers.get("content-type") || "").toLowerCase();
-  let imgBuffer;
-  let ext = "jpg";
-
-  if (contentType.includes("application/json")) {
-    const json = await res.json();
-    const b64 = json?.result?.image;
-    if (!b64 || typeof b64 !== "string") {
-      throw new Error(`Cloudflare returned JSON without image data for scene ${idx + 1}.`);
-    }
-    imgBuffer = Buffer.from(b64, "base64");
-  } else {
-    if (contentType.includes("png")) ext = "png";
-    const arrayBuf = await res.arrayBuffer();
-    imgBuffer = Buffer.from(arrayBuf);
-  }
-
-  if (!imgBuffer || imgBuffer.length < 1024) {
-    throw new Error(`Cloudflare returned an empty/corrupt image for scene ${idx + 1}.`);
-  }
-
-  const imgPath = path.join(TMP_DIR, `scene_${idx}.${ext}`);
-  fs.writeFileSync(imgPath, imgBuffer);
-  return imgPath;
 }
 
-// Helper: format seconds into SRT timestamp (HH:MM:SS,mmm)
-function toSrtTime(totalSeconds) {
-  const msTotal = Math.max(0, Math.round(totalSeconds * 1000));
-  const ms = msTotal % 1000;
-  const s = Math.floor(msTotal / 1000) % 60;
-  const m = Math.floor(msTotal / 60000) % 60;
-  const h = Math.floor(msTotal / 3600000);
-  const pad = (n, len = 2) => String(n).padStart(len, "0");
-  return `${pad(h)}:${pad(m)}:${pad(s)},${pad(ms, 3)}`;
-}
+// 2. Generate bright 3D cartoon image with Cloudflare (with safe-prompt + backup model fallbacks)
+async function generateImage(imagePrompt, characterName, idx) {
+  const safeOriginal = String(imagePrompt || "").replace(/\s+/g, " ").trim().slice(0, 1800);
+  const safeFallbackPrompt = `Cute colorful 3D animated kids cartoon character (${characterName}) smiling joyfully in a bright sunny pastel wonderland, glossy 3D animation style, centered subject, no text, no watermark`;
 
-// Helper: guarantee valid SRT captions even if edge-tts writes VTT or an empty file
-function ensureValidSrt(subsPath, cleanText, duration) {
-  if (fs.existsSync(subsPath)) {
-    let raw = fs.readFileSync(subsPath, "utf8").replace(/^\uFEFF/, "").trim();
-    if (raw.includes("-->")) {
-      if (raw.startsWith("WEBVTT")) {
-        // Convert WebVTT timestamps (dots) to SRT (commas) and strip header
-        const blocks = raw
-          .replace(/^WEBVTT[^\n]*\n+/, "")
-          .split(/\n{2,}/)
-          .map((b) => b.trim())
-          .filter((b) => b.includes("-->"));
-        const srtBlocks = blocks.map((block, i) => {
-          const lines = block.split("\n");
-          const timeIdx = lines.findIndex((l) => l.includes("-->"));
-          const timeLine = lines[timeIdx].replace(/(\d{2}:\d{2}:\d{2})\.(\d{3})/g, "$1,$2");
-          const captionText = lines.slice(timeIdx + 1).join("\n").trim();
-          return `${i + 1}\n${timeLine}\n${captionText}`;
-        });
-        if (srtBlocks.length > 0) {
-          fs.writeFileSync(subsPath, srtBlocks.join("\n\n") + "\n", "utf8");
-          return;
-        }
-      } else {
-        return; // Already valid SRT
+  const plans = [
+    {
+      model: "@cf/black-forest-labs/flux-1-schnell",
+      body: { prompt: safeOriginal, steps: 4 },
+      label: `Flux(scene ${idx + 1})`, }, { model: "@cf/black-forest-labs/flux-1-schnell", body: { prompt: safeFallbackPrompt, steps: 4 }, label: `Flux-SafeFallback(scene ${idx + 1})`,
+    },
+    {
+      model: "@cf/bytedance/stable-diffusion-xl-lightning",
+      body: { prompt: safeFallbackPrompt },
+      label: `SDXL-Backup(scene ${idx + 1})`, }, ];  let lastErr; for (const plan of plans) { try { const url = `${HTTPS}${CF_HOST}/client/v4/accounts/${encodeURIComponent(
+        CF_ACCOUNT_ID
+      )}/ai/run/${plan.model}`;  async function callCf(token) { return fetchWithRetry( url, { method: "POST", headers: { Authorization: `Bearer ${token}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(plan.body),
+          },
+          plan.label
+        );
       }
+
+      let res = await callCf(CF_API_TOKEN);
+      if (res.status === 401 && CF_API_TOKEN.startsWith("Cfut_")) {
+        console.warn("CF_API_TOKEN started with capital 'Cfut_' — retrying with lowercase 'cfut_'...");
+        res = await callCf("cfut_" + CF_API_TOKEN.slice(5));
+      }
+
+      if (!res.ok) {
+        const errBody = await res.text();
+        throw new Error(`HTTP ${res.status}:${errBody.slice(0, 300)}`);
+      }
+
+      const contentType = (res.headers.get("content-type") || "").toLowerCase();
+      let imgBuffer;
+      let ext = "jpg";
+
+      if (contentType.includes("application/json")) {
+        const json = await res.json();
+        const b64 = json?.result?.image;
+        if (!b64 || typeof b64 !== "string") {
+          throw new Error("JSON response missing image base64.");
+        }
+        imgBuffer = Buffer.from(b64, "base64");
+      } else {
+        if (contentType.includes("png")) ext = "png";
+        const arrayBuf = await res.arrayBuffer();
+        imgBuffer = Buffer.from(arrayBuf);
+      }
+
+      const imgPath = path.join(TMP_DIR, `scene_${idx}.${ext}`);
+      fs.writeFileSync(imgPath, imgBuffer);
+      verifyImageFile(imgPath);
+      return imgPath;
+    } catch (err) {
+      lastErr = err;
+      console.warn(`${plan.label} failed (${err.message}), trying fallback...`);
+      await sleep(1500);
     }
   }
 
-  // Fallback: split narration into 2 short timed cues across the audio duration
-  const words = cleanText.split(/\s+/).filter(Boolean);
-  const mid = Math.ceil(words.length / 2);
-  const part1 = words.slice(0, mid).join(" ");
-  const part2 = words.slice(mid).join(" ");
-  const half = Math.max(0.8, duration / 2);
-
-  let srt = `1\n${toSrtTime(0.05)} --> ${toSrtTime(part2 ? half : Math.max(0.5, duration - 0.1))}\n${part1}\n`;
-  if (part2) {
-    srt += `\n2\n${toSrtTime(half)} --> ${toSrtTime(Math.max(half + 0.4, duration - 0.1))}\n${part2}\n`;
-  }
-  fs.writeFileSync(subsPath, srt, "utf8");
+  throw new Error(`All Cloudflare image attempts failed for scene ${idx + 1}:${lastErr?.message}`);
 }
 
-// 3. Create kids voiceover + subtitle timestamps using free edge-tts (with retries & fallback voice)
-async function generateVoice(narration, idx) {
-  const audioPath = path.join(TMP_DIR, `scene_${idx}.mp3`);
-  const subsPath = path.join(TMP_DIR, `scene_${idx}.srt`);
+function cleanTextForTts(text, lang) {
+  const base = String(text || "")
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"');
+  const filtered =
+    lang === "hi"
+      ? base.replace(/[^\u0900-\u097FA-Za-z0-9\s.,!?'"-]/g, " ")
+      : base.replace(/[^\x20-\x7E]/g, " ");
+  return filtered.replace(/\s+/g, " ").replace(/^-+\s*/, "").trim();
+}
 
-  const cleanText = narration
+function cleanCaptionAscii(text) {
+  return String(text || "")
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/[\u201C\u201D]/g, '"')
     .replace(/[^\x20-\x7E]/g, " ")
-    .replace(/\s+/g, " ")
-    .replace(/^-+\s*/, "")
-    .trim();
-
-  if (!cleanText) {
-    throw new Error(`Scene ${idx + 1} narration was empty after cleaning.`);
-  }
-
-  const voices = ["en-US-AnaNeural", "en-US-JennyNeural"];
-  let lastErr;
-
-  for (const voice of voices) {
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      try {
-        runCmd("edge-tts", [
-          `--voice=${voice}`,
-          `--text=${cleanText}`,
-          `--write-media=${audioPath}`,
-          `--write-subtitles=${subsPath}`,
-        ]);
-        if (fs.existsSync(audioPath) && fs.statSync(audioPath).size > 500) {
-          return { audioPath, subsPath, cleanText };
-        }
-        throw new Error("edge-tts created an empty audio file.");
-      } catch (err) {
-        lastErr = err;
-        console.warn(`edge-tts (${voice}, attempt ${attempt}/2) failed: ${err.message}`);
-        await sleep(2000);
-      }
-    }
-  }
-
-  throw new Error(`Voice generation failed for scene ${idx + 1}: ${lastErr?.message}`);
-}
-
-// 4. Turn image + audio + captions into one smooth 1080x1920 vertical clip
-function renderSceneClip(imgPath, audioPath, subsPath, cleanText, idx) {
-  const clipPath = path.join(TMP_DIR, `scene_${idx}.mp4`);
-
-  const rawDuration = runCmd("ffprobe", [
-    "-v", "error",
-    "-show_entries", "format=duration",
-    "-of", "default=noprint_wrappers=1:nokey=1",
-    audioPath,
-  ]).trim();
-
-  const audioDur = Number(rawDuration);
-  if (!Number.isFinite(audioDur) || audioDur <= 0) {
-    throw new Error(`Could not read duration of ${audioPath}`);
-  }
-
-  const duration = Math.max(2.0, audioDur + 0.35);
-  const frames = Math.ceil(duration * 30);
-
-  ensureValidSrt(subsPath, cleanText, audioDur);
-
-  const safeSubPath = subsPath.replace(/\\/g, "/");
-  const filterChain = [
-    "scale=1440:2560:force_original_aspect_ratio=increase",
-    "crop=1440:2560",
-    `zoompan=z='min(zoom+0.0009,1.10)':d=${frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30`,
-    `subtitles=${safeSubPath}:force_style='FontName=DejaVu Sans,FontSize=14,Bold=1,PrimaryColour=&H0000FFFF,OutlineColour=&H00000000,Outline=2,Alignment=2,MarginV=55,MarginL=25,MarginR=25'`,
-  ].join(",");
-
-  runCmd("ffmpeg", [
-    "-y",
-    "-i", imgPath,
-    "-i", audioPath,
-    "-vf", filterChain,
-    "-af", "apad",
-    "-t", duration.toFixed(2),
-    "-r", "30",
-    "-c:v", "libx264",
-    "-preset", "veryfast",
-    "-pix_fmt", "yuv420p",
-    "-c:a", "aac",
-    "-ar", "44100",
-    "-ac", "2",
-    clipPath,
-  ]);
-
-  return clipPath;
-}
-
-// 5. Stitch all scenes together and mix soft background music (only if bgm.mp3 is valid)
-function mergeClips(clipPaths) {
-  const listPath = path.join(TMP_DIR, "list.txt");
-  const listContent = clipPaths
-    .map((p) => `file '${path.basename(p)}'`)
-    .join("\n");
-  fs.writeFileSync(listPath, listContent, "utf8");
-
-  const mergedNoMusic = path.join(TMP_DIR, "merged.mp4");
-  runCmd("ffmpeg", [
-    "-y",
-    "-f", "concat",
-    "-safe", "0",
-    "-i", listPath,
-    "-c", "copy",
-    mergedNoMusic,
-  ]);
-
-  let hasValidBgm = false;
-  if (fs.existsSync("bgm.mp3") && fs.statSync("bgm.mp3").size > 1024) {
-    try {
-      const bgmDur = Number(
-        runCmd("ffprobe", [
-          "-v", "error",
-          "-show_entries", "format=duration",
-          "-of", "default=noprint_wrappers=1:nokey=1",
-          "bgm.mp3",
-        ]).trim()
-      );
-      hasValidBgm = Number.isFinite(bgmDur) && bgmDur > 0.5;
-    } catch {
-      hasValidBgm = false;
-    }
-  }
-
-  if (hasValidBgm) {
-    runCmd("ffmpeg", [
-      "-y",
-      "-i", mergedNoMusic,
-      "-stream_loop", "-1",
-      "-i", "bgm.mp3",
-      "-filter_complex",
-      "[1:a]volume=0.12[bgm];[0:a][bgm]amix=inputs=2:duration=first:normalize=0[aout]",
-      "-map", "0:v",
-      "-map", "[aout]",
-      "-c:v", "copy",
-      "-c:a", "aac",
-      "-ar", "44100",
-      "-ac", "2",
-      "-movflags", "+faststart",
-      "-shortest",
-      FINAL_VIDEO,
-    ]);
-  } else {
-    console.warn("bgm.mp3 missing or invalid — continuing cleanly without background music.");
-    runCmd("ffmpeg", [
-      "-y",
-      "-i", mergedNoMusic,
-      "-c", "copy",
-      "-movflags", "+faststart",
-      FINAL_VIDEO,
-    ]);
-  }
-
-  if (!fs.existsSync(FINAL_VIDEO) || fs.statSync(FINAL_VIDEO).size < 10000) {
-    throw new Error("Final rendered video file is missing or too small.");
-  }
-}
-
-// Helper: obey YouTube's strict 500-char combined tags limit and disallow < >
-function sanitizeTags(rawTags) {
-  const fallback = ["kids", "shorts", "moral story", "animation"];
-  const list = Array.isArray(rawTags) && rawTags.length > 0 ? rawTags : fallback;
-  const result = [];
-  let totalLen = 0;
-
-  for (const tag of list) {
-    if (typeof tag !== "string") continue;
-    const clean = tag.replace(/[<>]/g, "").replace(/\s+/g, " ").trim().slice(0, 40);
-    if (!clean) continue;
-    if (totalLen + clean.length + 2 > 420) break;
-    result.push(clean);
-    totalLen += clean.length + 2;
-  }
-
-  return result.length > 0 ? result : fallback;
-}
-
-// 6. Upload the finished vertical MP4 to YouTube Shorts
-async function uploadToYouTube(auth, story) {
-  const youtube = google.youtube({ version: "v3", auth });
-
-  let safeTitle = (story.title || "Cute Kids Moral Story #Shorts")
-    .replace(/[<>]/g, "")
+    .replace(/[{}<>\\]/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  if (!safeTitle.toLowerCase().includes("#shorts")) {
-    safeTitle = `${safeTitle.slice(0, 88)} #Shorts`;
-  }
-  safeTitle = safeTitle.slice(0, 98);
-
-  const safeDescription = (story.description || "#KidsStories #Shorts")
-    .replace(/[<>]/g, "")
-    .trim()
-    .slice(0, 4800);
-
-  const safeTags = sanitizeTags(story.tags);
-
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      const res = await youtube.videos.insert({
-        part: ["snippet", "status"],
-        notifySubscribers: true,
-        requestBody: {
-          snippet: {
-            title: safeTitle,
-            description: safeDescription,
-            tags: safeTags,
-            categoryId: "1",
-            defaultLanguage: "en",
-          },
-          status: {
-            // Keep "private" for your first 2-3 tests, then change to "public"
-            privacyStatus: "public",
-            selfDeclaredMadeForKids: true,
-            containsSyntheticMedia: false,
-          },
-        },
-        media: {
-          body: fs.createReadStream(FINAL_VIDEO),
-        },
-      });
-
-      return `${HTTPS}${YT_HOST}/shorts/${res.data.id}`;
-    } catch (err) {
-      const status = err?.code || err?.response?.status;
-      const apiMsg = err?.response?.data?.error?.message || err.message;
-      if (status === 403 && /quota/i.test(apiMsg)) {
-        throw new Error("YouTube daily API quota exceeded. Wait until midnight Pacific Time.");
-      }
-      if (attempt < 2 && (!status || status >= 500)) {
-        console.warn(`YouTube upload attempt ${attempt} failed (${apiMsg}). Retrying in 5s...`);
-        await sleep(5000);
-        continue;
-      }
-      throw new Error(`YouTube upload failed (HTTP ${status || "unknown"}): ${apiMsg}`);
-    }
-  }
 }
 
-async function main() {
-  console.log("0/5 Checking secrets and YouTube login...");
-  const auth = await preflightCheck();
-
-  fs.rmSync(TMP_DIR, { recursive: true, force: true });
-  fs.mkdirSync(TMP_DIR, { recursive: true });
-
-  console.log("1/5 Writing kids story with Gemini...");
-  const story = await generateStory();
-
-  const clipPaths = [];
-  for (let i = 0; i < story.scenes.length; i++) {
-    const scene = story.scenes[i];
-    console.log(`2/5 Scene ${i + 1}/${story.scenes.length}: painting 3D image...`);
-    const imgPath = await generateImage(scene.imagePrompt, i);
-
-    console.log(`3/5 Scene ${i + 1}/${story.scenes.length}: creating kids voice...`);
-    const { audioPath, subsPath, cleanText } = await generateVoice(scene.narration, i);
-
-    console.log(`4/5 Scene ${i + 1}/${story.scenes.length}: rendering clip...`);
-    const clipPath = renderSceneClip(imgPath, audioPath, subsPath, cleanText, i);
-    clipPaths.push(clipPath);
-
-    if (i < story.scenes.length - 1) await sleep(1000);
-  }
-
-  console.log("Merging scenes + music...");
-  mergeClips(clipPaths);
-
-  console.log("5/5 Uploading Short to YouTube...");
-  const shortUrl = await uploadToYouTube(auth, story);
-  console.log("SUCCESS! Your Short is uploaded:", shortUrl);
+function toAssTime(totalSeconds) {
+  const csTotal = Math.max(0, Math.round(totalSeconds * 100));
+  const cs = csTotal % 100;
+  const s = Math.floor(csTotal / 100) % 60;
+  const m = Math.floor(csTotal / 6000) % 60;
+  const h = Math.floor(csTotal / 360000);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${h}:${pad(m)}:${pad(s)}.${pad(cs)}`;
 }
 
-main().catch((err) => {
-  console.error("BOT FAILED:", err.message || err);
-  process.exit(1);
-});
+// Write exact 1080x1920 ASS captions safely above Shorts UI and clear of right-side buttons
+function writeTimedAssCaptions(assPath, captionText, audioDur) {
+  const clean = cleanCaptionAscii(captionText);
+  if (!clean) return false;
+
+  const header = `[Script Info]
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+WrapStyle: 
