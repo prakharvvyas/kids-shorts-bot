@@ -1,11 +1,9 @@
-name: Daily AI Kids Short (3x/Day)
+name: Daily AI Kids Short (1x/Day)
 
 on:
   schedule:
-    # 3 peak Indian Shorts times (GitHub uses UTC; off-minutes reduce queue delays)
-    - cron: "47 6 * * *"   # 12:17 PM IST (Lunchtime)
-    - cron: "47 11 * * *"  # 5:17 PM IST  (After-school / Evening)
-    - cron: "47 14 * * *"  # 8:17 PM IST  (Family Prime Time)
+    # Runs once daily at 5:17 PM IST (11:47 UTC; off-minute reduces queue delays)
+    - cron: "47 11 * * *"
   workflow_dispatch:       # Manual "Run workflow" button anytime
 
 permissions:
