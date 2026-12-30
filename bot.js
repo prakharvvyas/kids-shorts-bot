@@ -32,28 +32,33 @@ const FINAL_VIDEO = path.join(TMP_DIR, "final_short.mp4");
 const UPLOADED_FLAG = path.join(TMP_DIR, "uploaded.ok");
 const HISTORY_FILE = "history.json";
 
-// 3 distinct daily slot styles so lunch, evening, and night Shorts feel completely different
+// One consistent channel mascot so viewers and YouTube recognize your series
+const HERO_NAME = "Chiku Panda";
+const HERO_LOOK =
+  "Chiku, an ultra-cute chubby 3D baby panda with huge sparkling eyes, wearing a bright yellow cap and a red scarf";
+
+// Rotates cleanly across days on a 1x/day schedule
 const DAILY_SLOTS = [
   {
-    id: "lunch_comedy",
-    label: "Lunchtime Talking 3D Objects/Fruits Comedy",
+    id: "fruits_comedy",
+    label: "Chiku + Talking 3D Fruits Comedy",
     formatDirective:
-      "Talking 3D fruits, veggies, snacks, or cute everyday objects in a fast, hilarious mini-story tied to today's India trend or season.",
-    ytSeeds: ["talking fruits cartoon ", "funny kids cartoon shorts ", "3d fruit story hindi "],
+      "Chiku meets a funny talking 3D Indian fruit, snack, or kitchen object in a hilarious 15-second twist tied to today's season or India trend.",
+    ytSeeds: ["talking fruits cartoon ", "funny hindi cartoon shorts ", "3d fruit story hindi "],
   },
   {
-    id: "evening_surprise",
-    label: "Evening Surprise Reveal / Kids Challenge",
+    id: "surprise_reveal",
+    label: "Chiku Magic Surprise Reveal",
     formatDirective:
-      "High-retention mystery reveal, glowing surprise egg/magic box, or playful color/count/guess-what twist tied to today's trending theme.",
-    ytSeeds: ["surprise egg kids shorts ", "trending kids shorts ", "kids learning cartoon shorts "],
+      "Chiku finds a giant glowing mystery egg, magic gift box, or secret door that opens fast into a cute hilarious reveal tied to today's theme.",
+    ytSeeds: ["surprise egg hindi shorts ", "kids cartoon shorts hindi ", "magic box cartoon "],
   },
   {
-    id: "night_kahani",
-    label: "Prime-Time 3D Animal Moral Kahani",
+    id: "jungle_kahani",
+    label: "Chiku Mini Jungle Moral Kahani",
     formatDirective:
-      "Heartwarming, clever 3D baby animal or jungle friendship story with a feel-good twist and gentle lesson tied to today's season or trend.",
-    ytSeeds: ["hindi cartoon shorts ", "moral story hindi shorts ", "3d animal story kids "],
+      "Chiku helps a cute tiny jungle friend with a clever 15-second twist and joyful happy ending tied to today's season or festival.",
+    ytSeeds: ["hindi cartoon shorts ", "moral story hindi shorts ", "chidiya cartoon hindi "],
   },
 ];
 
@@ -85,18 +90,9 @@ function getIndiaClock() {
     day: "2-digit",
   }).format(now);
 
-  const hourRaw = Number(
-    new Intl.DateTimeFormat("en-US", {
-      timeZone: "Asia/Kolkata",
-      hour: "numeric",
-      hourCycle: "h23",
-    }).format(now)
-  );
-
   return {
     dateDisplay: dateDisplay,
     dateKey: dateKey,
-    hour: Number.isFinite(hourRaw) ? hourRaw % 24 : 12,
   };
 }
 
@@ -108,6 +104,15 @@ function loadHistory() {
   } catch (err) {
     console.warn("Could not read " + HISTORY_FILE + ", starting fresh: " + err.message);
     return [];
+  }
+}
+
+function saveHistoryEntry(history, entry) {
+  try {
+    const updated = history.concat([entry]).slice(-40);
+    fs.writeFileSync(HISTORY_FILE, JSON.stringify(updated, null, 2) + "\n", "utf8");
+  } catch (err) {
+    console.warn("History save skipped (video already uploaded): " + err.message);
   }
 }
 
@@ -312,10 +317,10 @@ async function fetchLiveWebTrendBrief(todayDisplay, slotLabel) {
   const searchModels = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash"];
   const researchPrompt = [
     "Today is " + todayDisplay + " in India.",
-    "Search the web and give 4 short bullet points about:",
-    '1. Trending kids YouTube Shorts concepts in India right now that fit "' + slotLabel + '".',
-    "2. Any current or upcoming kid-friendly Indian festival, holiday, season, or wholesome viral buzz this week.",
-    "Keep it strictly under 120 words, plain text, kid-safe only.",
+    "Search the web and give 3 short bullet points about:",
+    '1. Trending Hindi kids cartoon Shorts ideas in India right now fitting "' + slotLabel + '".',
+    "2. Any current or upcoming kid-friendly Indian festival, holiday, or seasonal theme this week.",
+    "Keep it strictly under 100 words, plain text, kid-safe only.",
   ].join("\n");
 
   for (let i = 0; i < searchModels.length; i++) {
@@ -351,7 +356,7 @@ async function fetchLiveWebTrendBrief(todayDisplay, slotLabel) {
         })
         .join("\n")
         .trim();
-      if (text.length > 30) return text.slice(0, 900);
+      if (text.length > 30) return text.slice(0, 800);
     } catch (_err) {
       // Fall back silently to RSS + YouTube Suggest
     }
@@ -408,33 +413,30 @@ function extractJsonObject(rawText) {
   }
 }
 
-// 1. Write a unique trend-matched Short that never repeats recent history
+// 1. Write a tight 15-20s high-retention Hindi Short starring Chiku Panda
 async function generateTrendingStory(trendData, slot, history) {
   const recent = history.slice(-25);
   const avoidBlock =
     recent.length > 0
       ? recent
           .map(function (h) {
-            const charName = h.characterName || "N/A";
             const trendName = h.trendUsed || "N/A";
             return (
               "- [" +
               h.date +
               '] Title: "' +
               h.title +
-              '" - Character: "' +
-              charName +
-              '" - Trend: "' +
+              '" - Theme: "' +
               trendName +
               '"'
             );
           })
           .join("\n")
-      : "None yet (this is the first upload).";
+      : "None yet (this is the first episode).";
 
   const trendSections = [
     "Today's Date in India: " + trendData.todayDisplay,
-    "REQUIRED SLOT STYLE FOR THIS UPLOAD: " + slot.label + " - " + slot.formatDirective,
+    "EPISODE FORMAT: " + slot.label + " - " + slot.formatDirective,
   ];
   if (trendData.webBrief) {
     trendSections.push("Live Web Research on India Kids Trends:\n" + trendData.webBrief);
@@ -453,41 +455,44 @@ async function generateTrendingStory(trendData, slot, history) {
   const trendContext = trendSections.join("\n\n");
 
   const prompt = [
-    "You are a viral Indian YouTube Shorts kids creative director.",
-    "We publish 3 DIFFERENT Shorts every day, so this video MUST feel completely fresh compared to our recent uploads while matching the required slot style and live India trends.",
+    "You are an expert Indian Hindi kids YouTube Shorts writer focused on 100% viewer retention.",
+    "Write ONE ultra-tight 15-to-20-second 3D animated Hindi Short starring our channel hero: " + HERO_LOOK + ".",
     "",
     "=== LIVE INDIA TREND DATA ===",
     trendContext,
     "=============================",
     "",
-    "=== ALREADY UPLOADED RECENTLY (DO NOT REPEAT THESE CHARACTERS, PLOTS, OR ANGLES) ===",
+    "=== RECENT EPISODES (DO NOT REPEAT THESE PLOTS OR TITLES) ===",
     avoidBlock,
-    "===================================================================================",
+    "=============================================================",
     "",
     "Return ONLY valid JSON matching this exact structure (no markdown, no extra text):",
     "{",
-    '  "trendUsed": "1 short line naming the live trend or seasonal hook adapted",',
-    '  "characterName": "Short name + species/object of your brand-new main character (e.g. Golu Strawberry, Tinku Penguin)",',
-    '  "language": "hi",',
-    '  "title": "Curiosity-driven catchy title under 65 characters + 1 emoji + #shorts",',
-    '  "description": "2 cheerful lines about the Short + 6 trending Indian kids hashtags like #shorts #hindicartoon #kidsstory #trending #viral #animation",',
-    '  "tags": ["kids shorts", "hindi cartoon", "trending shorts", "3d animation", "indian kids"],',
+    '  "trendUsed": "1 short phrase naming the seasonal or trending theme used",',
+    '  "title": "Curiosity Hinglish title under 55 characters + 1 emoji (NO hashtags in title)",',
+    '  "description": "1 cheerful Hinglish line about Chiku Panda story + exactly 3 hashtags: #hindicartoon #kidsstories #shorts",',
+    '  "tags": ["chiku panda", "hindi cartoon", "kids stories hindi", "3d cartoon kids", "hindi kahani"],',
     '  "scenes": [',
     "    {",
-    '      "narration": "Short energetic spoken sentence (7 to 13 words, NO emojis). If language is hi, write natural everyday Hindi in Devanagari script. If language is en, write simple playful English.",',
-    '      "caption": "Punchy short caption (4 to 8 words, ASCII English/Hinglish letters ONLY, NO emojis).",',
-    '      "imagePrompt": "Vibrant ultra-cute 3D animated kids movie render, glossy lighting, bright saturated colors, centered subject, vertical 9:16 composition, [EXACT LOCKED ORIGINAL CHARACTER APPEARANCE repeated identically in every scene], [exciting scene action + expressive big eyes + colorful background], no text, no watermark"',
+    '      "narration": "Fast, punchy spoken Hindi sentence in Devanagari script (6 to 10 words ONLY, NO emojis).",',
+    '      "caption": "Ultra-short Hinglish caption matching narration (3 to 6 words, ASCII letters ONLY, NO emojis).",',
+    '      "imagePrompt": "Vibrant ultra-cute 3D animated kids movie render, bright sunny lighting, expressive wide eyes, centered subject, vertical 9:16 composition, ' +
+      HERO_LOOK +
+      ', [exact exciting visual action and colorful background], no text, no watermark"',
     "    }",
     "  ]",
     "}",
     "",
-    "CRITICAL RULES FOR MAXIMUM REACH & SAFETY:",
-    "1. ZERO REPETITION: Do NOT reuse any character, fruit/animal species, plot twist, or title pattern from the ALREADY UPLOADED list above.",
-    "2. Follow the REQUIRED SLOT STYLE (" + slot.label + ") so morning, evening, and night Shorts feel distinct.",
-    '3. Language: Pick "hi" (spoken Hindi + Hinglish captions) ~80% of the time for maximum Indian reach, or "en" when an English kids trend clearly fits better.',
-    '4. Instant 1-second hook: NEVER start with "Ek samay ki baat hai" or "Once upon a time". Start Scene 1 with immediate surprise, action, or curiosity.',
-    "5. Exactly 6 scenes: Scene 1 = instant hook, Scenes 2-4 = fun twist & build-up, Scene 5 = big colorful reveal/climax, Scene 6 = joyful ending.",
-    "6. 100% original & Made-for-Kids safe: No copyrighted characters (Disney, Pixar, Chhota Bheem, Motu Patlu, Peppa, Cocomelon, Marvel), no violent/scary words, zero sadness or distress.",
+    "STRICT HIGH-RETENTION RULES:",
+    "1. EXACTLY 4 SCENES (total duration ~16 seconds so viewers finish and replay!).",
+    "   - Scene 1 (0-4s): INSTANT visual surprise or mystery hook right in frame 1 (NEVER start with 'Ek samay ki baat hai').",
+    "   - Scene 2 (4-8s): Funny escalation or curious twist.",
+    "   - Scene 3 (8-12s): Big colorful surprise reveal.",
+    "   - Scene 4 (12-16s): Hilarious or heartwarming payoff with a quick playful question.",
+    "2. HINDI ONLY: Write simple everyday spoken Hindi that Indian kids aged 4-9 love.",
+    "3. CLEAN METADATA: NEVER put #viral, #trending, or #ytshorts anywhere in title, description, or tags.",
+    "4. HERO CONSISTENCY: Keep " + HERO_LOOK + " big, cute, and centered in ALL 4 imagePrompts.",
+    "5. 100% ORIGINAL & SAFE: No copyrighted names (Disney, Pixar, Chhota Bheem, Motu Patlu, Peppa, Cocomelon, Marvel) and zero scary/sad/violent content.",
   ].join("\n");
 
   const models = [
@@ -518,7 +523,7 @@ async function generateTrendingStory(trendData, slot, history) {
               contents: [{ parts: [{ text: prompt }] }],
               generationConfig: {
                 responseMimeType: "application/json",
-                temperature: 0.95,
+                temperature: 0.9,
               },
             }),
           },
@@ -539,16 +544,18 @@ async function generateTrendingStory(trendData, slot, history) {
       try {
         const data = JSON.parse(text);
         const cand = data && data.candidates && data.candidates[0];
-        const raw = cand && cand.content && cand.content.parts && cand.content.parts[0] && cand.content.parts[0].text;
+        const raw =
+          cand &&
+          cand.content &&
+          cand.content.parts &&
+          cand.content.parts[0] &&
+          cand.content.parts[0].text;
         if (!raw) throw new Error("Empty candidate text.");
 
         const story = extractJsonObject(raw);
-        story.language = story.language === "en" ? "en" : "hi";
         story.title = typeof story.title === "string" ? story.title : "";
         story.description = typeof story.description === "string" ? story.description : "";
         story.trendUsed = typeof story.trendUsed === "string" ? story.trendUsed : slot.label;
-        story.characterName =
-          typeof story.characterName === "string" ? story.characterName : "Original 3D Character";
 
         const validScenes = Array.isArray(story.scenes)
           ? story.scenes.filter(function (s) {
@@ -562,26 +569,23 @@ async function generateTrendingStory(trendData, slot, history) {
             })
           : [];
 
-        if (validScenes.length < 4) {
-          throw new Error("Fewer than 4 valid scenes returned.");
+        if (validScenes.length < 3) {
+          throw new Error("Fewer than 3 valid scenes returned.");
         }
 
-        story.scenes = validScenes.slice(0, 6);
+        // Cap at 4 tight scenes so total runtime stays around 15-20 seconds
+        story.scenes = validScenes.slice(0, 4);
         const baseTags = Array.isArray(story.tags) ? story.tags : [];
         story.tags = baseTags.concat([
-          "shorts",
-          "ytshorts",
-          "trending",
-          story.language === "hi" ? "hindi cartoon" : "kids cartoon",
-          "indian kids",
+          "chiku panda",
+          "hindi cartoon",
+          "kids stories hindi",
+          "3d animation kids",
         ]);
 
-        console.log("Trend selected: " + story.trendUsed);
-        console.log("Character: " + story.characterName);
+        console.log("Theme selected: " + story.trendUsed);
         console.log(
-          "Story created [" +
-            story.language.toUpperCase() +
-            "] with " +
+          'Story created [HI] with ' +
             model +
             ': "' +
             story.title +
@@ -620,12 +624,12 @@ function verifyImageFile(filePath) {
 }
 
 // 2. Generate bright 3D cartoon image with Cloudflare (with safe-prompt + backup model fallbacks)
-async function generateImage(imagePrompt, characterName, idx) {
+async function generateImage(imagePrompt, idx) {
   const safeOriginal = String(imagePrompt || "").replace(/\s+/g, " ").trim().slice(0, 1800);
   const safeFallbackPrompt =
-    "Cute colorful 3D animated kids cartoon character (" +
-    characterName +
-    ") smiling joyfully in a bright sunny pastel wonderland, glossy 3D animation style, centered subject, no text, no watermark";
+    "Vibrant ultra-cute 3D animated kids movie render, glossy bright lighting, centered subject, " +
+    HERO_LOOK +
+    " smiling joyfully in a sunny colorful garden, no text, no watermark";
 
   const plans = [
     {
@@ -719,15 +723,14 @@ async function generateImage(imagePrompt, characterName, idx) {
   );
 }
 
-function cleanTextForTts(text, lang) {
-  const base = String(text || "")
+function cleanHindiForTts(text) {
+  return String(text || "")
     .replace(/[\u2018\u2019]/g, "'")
-    .replace(/[\u201C\u201D]/g, '"');
-  const filtered =
-    lang === "hi"
-      ? base.replace(/[^\u0900-\u097FA-Za-z0-9\s.,!?'"-]/g, " ")
-      : base.replace(/[^\x20-\x7E]/g, " ");
-  return filtered.replace(/\s+/g, " ").replace(/^-+\s*/, "").trim();
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[^\u0900-\u097FA-Za-z0-9\s.,!?'"-]/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/^-+\s*/, "")
+    .trim();
 }
 
 function cleanCaptionAscii(text) {
@@ -752,7 +755,7 @@ function toAssTime(totalSeconds) {
   return h + ":" + pad(m) + ":" + pad(s) + "." + pad(cs);
 }
 
-// Write exact 1080x1920 ASS captions safely above Shorts UI and clear of right-side buttons
+// Fast-changing 2-3 word Hinglish captions safely above YouTube Shorts buttons
 function writeTimedAssCaptions(assPath, captionText, audioDur) {
   const clean = cleanCaptionAscii(captionText);
   if (!clean) return false;
@@ -766,44 +769,30 @@ function writeTimedAssCaptions(assPath, captionText, audioDur) {
     "",
     "[V4+ Styles]",
     "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-    "Style: Kids,DejaVu Sans,68,&H0000FFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,5,2,2,70,130,420,1",
+    "Style: Kids,DejaVu Sans,76,&H0000FFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,2,2,70,130,430,1",
     "",
     "[Events]",
     "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
   ].join("\n");
 
   const words = clean.split(/\s+/).filter(Boolean);
-  const eventLines = [];
+  const chunks = [];
+  for (let i = 0; i < words.length; i += 3) {
+    chunks.push(words.slice(i, i + 3).join(" "));
+  }
 
-  if (words.length <= 4) {
+  const slotDur = Math.max(0.45, audioDur / Math.max(1, chunks.length));
+  const eventLines = [];
+  for (let c = 0; c < chunks.length; c++) {
+    const start = c === 0 ? 0.04 : c * slotDur;
+    const end = c === chunks.length - 1 ? Math.max(start + 0.35, audioDur) : (c + 1) * slotDur;
     eventLines.push(
       "Dialogue: 0," +
-        toAssTime(0.05) +
+        toAssTime(start) +
         "," +
-        toAssTime(Math.max(0.6, audioDur)) +
+        toAssTime(end) +
         ",Kids,,0,0,0,," +
-        clean
-    );
-  } else {
-    const mid = Math.ceil(words.length / 2);
-    const part1 = words.slice(0, mid).join(" ");
-    const part2 = words.slice(mid).join(" ");
-    const splitAt = Math.max(0.7, audioDur * 0.48);
-    eventLines.push(
-      "Dialogue: 0," +
-        toAssTime(0.05) +
-        "," +
-        toAssTime(splitAt) +
-        ",Kids,,0,0,0,," +
-        part1
-    );
-    eventLines.push(
-      "Dialogue: 0," +
-        toAssTime(splitAt) +
-        "," +
-        toAssTime(Math.max(splitAt + 0.4, audioDur)) +
-        ",Kids,,0,0,0,," +
-        part2
+        chunks[c]
     );
   }
 
@@ -822,23 +811,19 @@ function getMediaDuration(filePath) {
   return Number.isFinite(dur) && dur > 0 ? dur : 0;
 }
 
-// 3. Create natural Indian Hindi/English voiceover via edge-tts + automatic gTTS backup
-async function generateVoice(narration, lang, idx) {
+// 3. Create lively Indian Hindi voiceover via edge-tts + automatic gTTS backup
+async function generateVoice(narration, idx) {
   const audioPath = path.join(TMP_DIR, "scene_" + idx + ".mp3");
   const textPath = path.join(TMP_DIR, "scene_" + idx + ".txt");
-  const cleanText = cleanTextForTts(narration, lang);
+  const cleanText = cleanHindiForTts(narration);
 
   if (!cleanText) {
-    throw new Error("Scene " + (idx + 1) + " narration was empty after cleaning.");
+    throw new Error("Scene " + (idx + 1) + " Hindi narration was empty after cleaning.");
   }
 
   fs.writeFileSync(textPath, cleanText, "utf8");
 
-  const voices =
-    lang === "en"
-      ? ["en-IN-NeerjaNeural", "en-US-AnaNeural"]
-      : ["hi-IN-SwaraNeural", "hi-IN-MadhurNeural"];
-
+  const voices = ["hi-IN-SwaraNeural", "hi-IN-MadhurNeural"];
   let lastErr;
   for (let v = 0; v < voices.length; v++) {
     const voice = voices[v];
@@ -846,7 +831,7 @@ async function generateVoice(narration, lang, idx) {
       try {
         runCmd("edge-tts", [
           "--voice=" + voice,
-          "--rate=+6%",
+          "--rate=+10%",
           "--file=" + textPath,
           "--write-media=" + audioPath,
         ]);
@@ -862,11 +847,11 @@ async function generateVoice(narration, lang, idx) {
     }
   }
 
-  console.warn("Switching to backup gTTS voice for scene " + (idx + 1) + "...");
+  console.warn("Switching to backup gTTS Hindi voice for scene " + (idx + 1) + "...");
   try {
     runCmd("gtts-cli", [
       "-f", textPath,
-      "-l", lang === "en" ? "en" : "hi",
+      "-l", "hi",
       "-t", "co.in",
       "-o", audioPath,
     ]);
@@ -889,7 +874,7 @@ async function generateVoice(narration, lang, idx) {
   );
 }
 
-// 4. Turn image + voice + ASS captions into an exact frame-aligned 1080x1920 vertical clip
+// 4. Turn image + Hindi voice + punchy captions into a snappy 1080x1920 vertical clip
 function renderSceneClip(imgPath, audioPath, captionText, idx) {
   const clipPath = path.join(TMP_DIR, "scene_" + idx + ".mp4");
   const assPath = path.join(TMP_DIR, "scene_" + idx + ".ass");
@@ -899,14 +884,15 @@ function renderSceneClip(imgPath, audioPath, captionText, idx) {
     throw new Error("Could not read duration of " + audioPath);
   }
 
-  const frames = Math.max(54, Math.ceil((audioDur + 0.2) * 30));
+  // Tight 0.12s beat between scenes eliminates dead air and prevents swipes
+  const frames = Math.max(48, Math.ceil((audioDur + 0.12) * 30));
   const duration = frames / 30;
   const hasSubs = writeTimedAssCaptions(assPath, captionText, audioDur);
 
   const zoomExpr =
     idx % 2 === 0
-      ? "min(1.0+0.12*on/" + frames + ",1.15)"
-      : "max(1.12-0.12*on/" + frames + ",1.0)";
+      ? "min(1.0+0.15*on/" + frames + ",1.18)"
+      : "max(1.15-0.15*on/" + frames + ",1.0)";
 
   const filterParts = [
     "scale=1440:2560:force_original_aspect_ratio=increase",
@@ -1016,8 +1002,10 @@ function mergeClips(clipPaths) {
   console.log("Final Short ready: " + finalDur.toFixed(1) + "s (1080x1920)");
 }
 
+// Remove generic spam tags like viral/trending/ytshorts
 function sanitizeTags(rawTags) {
-  const fallback = ["hindi cartoon", "kids shorts", "trending", "shorts", "animation"];
+  const blocked = new Set(["viral", "trending", "ytshorts", "trending shorts", "viral shorts"]);
+  const fallback = ["chiku panda", "hindi cartoon", "kids stories hindi", "3d animation kids"];
   const list = Array.isArray(rawTags) && rawTags.length > 0 ? rawTags : fallback;
   const seen = new Set();
   const result = [];
@@ -1029,8 +1017,8 @@ function sanitizeTags(rawTags) {
     const clean = safeSlice(tag.replace(/[<>#]/g, "").replace(/\s+/g, " ").trim(), 40);
     if (!clean) continue;
     const key = clean.toLowerCase();
-    if (seen.has(key)) continue;
-    if (totalLen + clean.length + 2 > 420) break;
+    if (blocked.has(key) || seen.has(key)) continue;
+    if (totalLen + clean.length + 2 > 380) break;
     seen.add(key);
     result.push(clean);
     totalLen += clean.length + 2;
@@ -1039,80 +1027,114 @@ function sanitizeTags(rawTags) {
   return result.length > 0 ? result : fallback;
 }
 
-// 6. Upload directly as a PUBLIC YouTube Short
-async function uploadToYouTube(auth, story) {
-  const youtube = google.youtube({ version: "v3", auth: auth });
-  const lang = story.language === "en" ? "en" : "hi";
-
-  let safeTitle = (story.title || "Cute Kids 3D Story! #shorts")
+function cleanDescription(rawDesc) {
+  const base = String(rawDesc || "Chiku Panda ki nayi mazedar kahani!")
     .replace(/[<>]/g, "")
+    .replace(/#(viral|trending|ytshorts)\b/gi, "")
     .replace(/\s+/g, " ")
     .trim();
-  if (!safeTitle.toLowerCase().includes("#shorts")) {
-    safeTitle = safeSlice(safeTitle, 86) + " #shorts";
-  }
-  safeTitle = safeSlice(safeTitle, 96);
+  const hasCoreTags =
+    base.toLowerCase().includes("#hindicartoon") && base.toLowerCase().includes("#shorts");
+  const full = hasCoreTags ? base : base + "\n\n#hindicartoon #kidsstories #shorts";
+  return safeSlice(full, 4500);
+}
 
-  const safeDescription = safeSlice(
-    (story.description || "Cute 3D Kids Story! #shorts #hindicartoon #kidsstory #trending #viral")
+// 6. Schedule 45 minutes ahead (lets YouTube index fully before hitting the Shorts feed)
+async function uploadToYouTube(auth, story) {
+  const youtube = google.youtube({ version: "v3", auth: auth });
+
+  const safeTitle = safeSlice(
+    (story.title || "Chiku Panda ka Jaadui Surprise!")
       .replace(/[<>]/g, "")
+      .replace(/#(viral|trending|ytshorts|shorts)\b/gi, "")
+      .replace(/\s+/g, " ")
       .trim(),
-    4500
+    90
   );
 
+  const safeDescription = cleanDescription(story.description);
   const safeTags = sanitizeTags(story.tags);
 
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      const res = await youtube.videos.insert({
-        part: ["snippet", "status"],
-        requestBody: {
-          snippet: {
-            title: safeTitle,
-            description: safeDescription,
-            tags: safeTags,
-            categoryId: "1",
-            defaultLanguage: lang,
-            defaultAudioLanguage: lang,
-          },
-          status: {
-            privacyStatus: "public",
-            selfDeclaredMadeForKids: true,
-            containsSyntheticMedia: false,
-          },
-        },
-        media: {
-          body: fs.createReadStream(FINAL_VIDEO),
-        },
-      });
+  // Schedule 45 minutes ahead (YouTube requires privacyStatus: "private" with publishAt)
+  const publishAtIso = new Date(Date.now() + 45 * 60 * 1000).toISOString();
 
-      fs.writeFileSync(UPLOADED_FLAG, String(res.data.id || "ok"), "utf8");
+  const uploadModes = [
+    {
+      label: "Scheduled (+45 min)",
+      status: {
+        privacyStatus: "private",
+        publishAt: publishAtIso,
+        selfDeclaredMadeForKids: true,
+        containsSyntheticMedia: false,
+      },
+    },
+    {
+      label: "Direct Public Fallback",
+      status: {
+        privacyStatus: "public",
+        selfDeclaredMadeForKids: true,
+        containsSyntheticMedia: false,
+      },
+    },
+  ];
 
-      return {
-        videoId: res.data.id,
-        url: HTTPS + YT_HOST + "/shorts/" + res.data.id,
-        title: safeTitle,
-      };
-    } catch (err) {
-      const status = Number((err && (err.code || (err.response && err.response.status))) || 0);
-      const apiMsg =
-        (err &&
-          err.response &&
-          err.response.data &&
-          err.response.data.error &&
-          err.response.data.error.message) ||
-        err.message;
-      if (status === 403 && /quota/i.test(apiMsg)) {
-        throw new Error("YouTube daily API quota exceeded. Resets at midnight Pacific Time.");
+  let lastErr;
+  for (let modeIdx = 0; modeIdx < uploadModes.length; modeIdx++) {
+    const mode = uploadModes[modeIdx];
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        console.log("Uploading mode: " + mode.label + "...");
+        const res = await youtube.videos.insert({
+          part: ["snippet", "status"],
+          requestBody: {
+            snippet: {
+              title: safeTitle,
+              description: safeDescription,
+              tags: safeTags,
+              categoryId: "1",
+              defaultLanguage: "hi",
+              defaultAudioLanguage: "hi",
+            },
+            status: mode.status,
+          },
+          media: {
+            body: fs.createReadStream(FINAL_VIDEO),
+          },
+        });
+
+        fs.writeFileSync(UPLOADED_FLAG, String(res.data.id || "ok"), "utf8");
+
+        return {
+          videoId: res.data.id,
+          url: HTTPS + YT_HOST + "/shorts/" + res.data.id,
+          title: safeTitle,
+          mode: mode.label,
+        };
+      } catch (err) {
+        lastErr = err;
+        const status = Number((err && (err.code || (err.response && err.response.status))) || 0);
+        const apiMsg =
+          (err &&
+            err.response &&
+            err.response.data &&
+            err.response.data.error &&
+            err.response.data.error.message) ||
+          err.message;
+        if (status === 403 && /quota/i.test(apiMsg)) {
+          throw new Error("YouTube daily API quota exceeded. Resets at midnight Pacific Time.");
+        }
+        if (attempt < 2 && status >= 500 && status < 600) {
+          console.warn("YouTube server error (" + status + ": " + apiMsg + "). Retrying in 5s...");
+          await sleep(5000);
+          continue;
+        }
+        console.warn(mode.label + " failed (HTTP " + (status || "unknown") + "): " + apiMsg);
+        break;
       }
-      if (attempt < 2 && status >= 500 && status < 600) {
-        console.warn("YouTube server error (" + status + ": " + apiMsg + "). Retrying in 5s...");
-        await sleep(5000);
-        continue;
-      }
-      throw new Error("YouTube upload failed (HTTP " + (status || "unknown") + "): " + apiMsg);
     }
   }
+
+  throw new Error("YouTube upload failed: " + (lastErr ? lastErr.message : "unknown error"));
 }
 
 async function main() {
@@ -1126,11 +1148,15 @@ async function main() {
   fs.rmSync(TMP_DIR, { recursive: true, force: true });
   fs.mkdirSync(TMP_DIR, { recursive: true });
 
-  console.log("1/6 Checking live India trends for slot [" + slot.label + "]...");
+  console.log("1/6 Checking live India trends for [" + slot.label + "]...");
   const trendData = await gatherLiveIndiaTrends(clock, slot);
 
   console.log(
-    "2/6 Writing fresh trend-matched Short (avoiding " + history.length + " past uploads)..."
+    "2/6 Writing tight 15-20s Hindi Short for " +
+      HERO_NAME +
+      " (avoiding " +
+      history.length +
+      " past uploads)..."
   );
   const story = await generateTrendingStory(trendData, slot, history);
 
@@ -1138,18 +1164,10 @@ async function main() {
   for (let i = 0; i < story.scenes.length; i++) {
     const scene = story.scenes[i];
     console.log("3/6 Scene " + (i + 1) + "/" + story.scenes.length + ": painting 3D image...");
-    const imgPath = await generateImage(scene.imagePrompt, story.characterName, i);
+    const imgPath = await generateImage(scene.imagePrompt, i);
 
-    console.log(
-      "4/6 Scene " +
-        (i + 1) +
-        "/" +
-        story.scenes.length +
-        ": creating " +
-        story.language.toUpperCase() +
-        " voice..."
-    );
-    const audioPath = await generateVoice(scene.narration, story.language, i);
+    console.log("4/6 Scene " + (i + 1) + "/" + story.scenes.length + ": creating Hindi voice...");
+    const audioPath = await generateVoice(scene.narration, i);
 
     console.log("5/6 Scene " + (i + 1) + "/" + story.scenes.length + ": rendering clip...");
     const clipPath = renderSceneClip(imgPath, audioPath, scene.caption || scene.narration, i);
@@ -1161,20 +1179,20 @@ async function main() {
   console.log("Merging scenes + music...");
   mergeClips(clipPaths);
 
-  console.log("6/6 Uploading Public Short to YouTube...");
+  console.log("6/6 Uploading Short to YouTube (scheduled +45 min for clean indexing)...");
   const uploaded = await uploadToYouTube(auth, story);
 
   saveHistoryEntry(history, {
     date: clock.dateKey,
     slot: slot.id,
     title: uploaded.title,
-    characterName: story.characterName,
+    characterName: HERO_NAME,
     trendUsed: story.trendUsed,
-    language: story.language,
+    language: "hi",
     videoId: uploaded.videoId,
   });
 
-  console.log("SUCCESS! Your trend-based Short is live: " + uploaded.url);
+  console.log("SUCCESS (" + uploaded.mode + ")! Short URL: " + uploaded.url);
 }
 
 main().catch(function (err) {
