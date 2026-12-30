@@ -111,39 +111,8 @@ function loadHistory() {
   }
 }
 
-function saveHistoryEntry(history, entry) {
-  try {
-    const updated = history.concat([entry]).slice(-40);
-    fs.writeFileSync(HISTORY_FILE, JSON.stringify(updated, null, 2) + "\n", "utf8");
-  } catch (err) {
-    console.warn("History save skipped (video already uploaded): " + err.message);
-  }
-}
-
-function chooseSlot(clock, history) {
-  let slotIdx = 0; // < 3 PM IST
-  if (clock.hour >= 15 && clock.hour < 19) slotIdx = 1; // 3 PM - 7 PM IST
-  else if (clock.hour >= 19) slotIdx = 2; // 7 PM+ IST
-
-  const usedToday = new Set(
-    history
-      .filter(function (h) {
-        return h && h.date === clock.dateKey;
-      })
-      .map(function (h) {
-        return h.slot;
-      })
-  );
-
-  if (usedToday.has(DAILY_SLOTS[slotIdx].id)) {
-    const unused = DAILY_SLOTS.find(function (s) {
-      return !usedToday.has(s.id);
-    });
-    if (unused) return unused;
-    return DAILY_SLOTS[history.length % DAILY_SLOTS.length];
-  }
-
-  return DAILY_SLOTS[slotIdx];
+function chooseSlot(_clock, history) {
+  return DAILY_SLOTS[history.length % DAILY_SLOTS.length];
 }
 
 function runCmd(cmd, args) {
